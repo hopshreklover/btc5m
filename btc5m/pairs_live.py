@@ -24,6 +24,7 @@ from .config import Config
 from .history import GAMMA, _get_json, parse_market
 from .pairs import PairPaper, PairTrade, TickBuffer, choose_pair, pair_quote
 
+CONFIRM_S = 0.25     # second look after a first cheap snapshot
 LOG_BELOW = 1.01      # log the safe pairing (by the estimated strikes) when it costs this or less;
                       # the other pairing is always cheap (both together are all four tokens, ~$2)
 
@@ -177,6 +178,7 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
         path = out / f"books-{datetime.fromtimestamp(s15, timezone.utc):%Y%m%d}.csv"
         seen = logged = 0
         k5 = k15 = None
+        confirm = False
         while time.time() < s15 + 900 - 2:
             t = time.time()
             try:
@@ -202,6 +204,9 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
                         ["ts", "start15", "sec5", "cost_a", "size_a", "cost_b", "size_b",
                          "k5_est", "k15_est"])
             trade = pp.on_snapshot(t, s15, asks, k5, k15)
+            # A first cheap sighting is confirmed on a second look 0.25 s later (about
+            # how long a real order takes to reach the exchange), not a full second.
+            confirm = trade is None and pp.waiting(s15) and not confirm
             if trade:
                 _append(out / "trades.csv",
                         [round(t, 2), s15, trade.pair, trade.shares, trade.p5, trade.p15,
@@ -209,7 +214,7 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
                         ["ts", "start15", "pair", "shares", "p5", "p15", "cost", "k5_est", "k15_est"])
                 log(f"PAPER BUY {coin} {s15}: pair {trade.pair} {trade.shares:.2f} at "
                     f"{trade.p5:.3f} + {trade.p15:.3f} (cost {trade.cost:.4f}/pair)")
-            await asyncio.sleep(max(0.0, 1.0 - (time.time() - t)))
+            await asyncio.sleep(CONFIRM_S if confirm else max(0.0, 1.0 - (time.time() - t)))
         log(f"{datetime.fromtimestamp(s15, timezone.utc):%m-%d %H:%M} {coin}: {seen} snapshots, "
             f"{logged} <= {LOG_BELOW}; strikes est 5m {k5} 15m {k15}")
 

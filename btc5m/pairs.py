@@ -83,7 +83,8 @@ class PairTrade:
 @dataclass
 class PairPaper:
     """Decides paper buys from successive order-book snapshots of one nested pair."""
-    max_cost: float = 0.99       # buy only below this per pair, fees included
+    max_cost: float = 1.00       # buy at or below this per pair, fees included; the safe
+                                 # pair always pays >= $1, so up to $1.00 it cannot lose
     min_shares: float = 5.0
     usd: float = 20.0            # per pair trade
     max_trades: int = 1          # per 15-minute market
@@ -123,6 +124,10 @@ class PairPaper:
         trade = PairTrade(start15, pair, round(shares, 2), q5, q15, unit, ts)
         self.trades.append(trade)
         return trade
+
+    def waiting(self, start15: int) -> bool:
+        """True after a first cheap snapshot: look again quickly to confirm it."""
+        return start15 in self._pending
 
     def restore(self, trade: PairTrade) -> None:
         """Put back a paper buy from a previous run that has not been settled yet."""

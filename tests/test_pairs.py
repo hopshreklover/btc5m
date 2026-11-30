@@ -95,3 +95,15 @@ def test_resume_restores_open_trades_and_unsettled_markets(tmp_path):
     assert pp.on_snapshot(1.0, 1800, asks(u5=0.4, d15=0.5), 64000.0, 64010.0) is None  # already traded
     (s,) = pp.settle(1800, "DOWN", "UP")
     assert s.payoff == 2.0
+
+
+def test_default_cap_is_one_dollar_and_waiting_flags_a_first_sighting():
+    pp = PairPaper()
+    at_one = asks(u5=0.48, d15=0.48)                  # 0.96 + fees ~= 0.9988
+    assert pair_quote(at_one, "a")[0] <= 1.00
+    assert pp.on_snapshot(1.0, 900, at_one, 64000.0, 64010.0) is None
+    assert pp.waiting(900)
+    t = pp.on_snapshot(1.25, 900, at_one, 64000.0, 64010.0)
+    assert t is not None and not pp.waiting(900)
+    (s,) = pp.settle(900, "DOWN", "DOWN")             # worst case: only $1 back
+    assert s.pnl >= 0

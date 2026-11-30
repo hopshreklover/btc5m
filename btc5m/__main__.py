@@ -255,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     ck.add_argument("--no-fetch", action="store_true", help="use what is already downloaded")
 
     pa = sub.add_parser("pairs", help="paper-trade the nested 5m/15m Bitcoin pair (no orders)")
-    pa.add_argument("--max-cost", type=float, default=0.99, help="per pair, fees included")
+    pa.add_argument("--max-cost", type=float, default=1.00, help="per pair, fees included")
     pa.add_argument("--usd", type=float, default=20.0, help="per paper trade")
     pa.add_argument("--strike-margin-bp", type=float, default=0.5,
                     help="skip when the two starting prices are closer than this (basis points)")

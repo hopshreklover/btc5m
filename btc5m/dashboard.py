@@ -148,8 +148,8 @@ def _pairs_section(directory: Path) -> str:
         "<h2>Nested 5m/15m pairs (paper)</h2>"
         "<p class='note'>Buys the last 5-minute market and the 15-minute market it ends with, "
         "on the side that pays at least $1 whatever happens ($2 when the price finishes between "
-        "the two starting prices), only when the pair costs under $0.99 with fees on two "
-        f"consecutive order-book snapshots. Settled so far: {tot_n} trades, P&amp;L "
+        "the two starting prices), only when the pair costs $1.00 or less with fees, confirmed on a "
+        f"second look at the order book. Settled so far: {tot_n} trades, P&amp;L "
         f"{_money(tot_pnl)} on {tot_staked:,.2f} staked; {tot_open} waiting for results.</p>"
         + _table(["Coin", "Markets watched", "Paper buys", "Settled", "P&L", "Staked", "Return",
                   "Paid $2", "Wrong pairing"], table)
