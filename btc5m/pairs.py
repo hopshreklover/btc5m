@@ -80,48 +80,118 @@ class PairTrade:
         return None if self.payoff is None else self.shares * (self.payoff - self.cost)
 
 
+def ladder(levels) -> list[tuple[float, float]]:
+    """Ask levels as an ascending [(price, size)] list. Accepts a ladder or a single
+    (price, size) best level, where price None means no asks."""
+    if isinstance(levels, tuple):
+        return [] if levels[0] is None else [(float(levels[0]), float(levels[1]))]
+    return sorted((float(p), float(z)) for p, z in levels if z > 0)
+
+
+def pair_depth(asks: dict, pair: str, max_cost: float, budget: float,
+               rate: float = FEE_RATE) -> tuple[float, float, float, float]:
+    """Walk both legs' asks together, buying pairs while each additional pair costs
+    <= max_cost with fees and the money spent stays within `budget`.
+    Returns (pairs bought, total cost, average 5m price, average 15m price)."""
+    s5, s15 = legs(pair)
+    l5, l15 = ladder(asks[("5m", s5)]), ladder(asks[("15m", s15)])
+    i = j = 0
+    r5 = l5[0][1] if l5 else 0.0
+    r15 = l15[0][1] if l15 else 0.0
+    shares = total = sum5 = sum15 = 0.0
+    while i < len(l5) and j < len(l15):
+        p5, p15 = l5[i][0], l15[j][0]
+        unit = p5 + p15 + fee(p5, rate) + fee(p15, rate)
+        if unit > max_cost + 1e-12:
+            break
+        q = min(r5, r15, (budget - total) / unit)
+        q = int(q * 100) / 100.0                     # whole cents of a share
+        if q <= 0:
+            break
+        shares += q
+        total += q * unit
+        sum5 += q * p5
+        sum15 += q * p15
+        r5 -= q
+        r15 -= q
+        if r5 <= 1e-9:
+            i += 1
+            r5 = l5[i][1] if i < len(l5) else 0.0
+        if r15 <= 1e-9:
+            j += 1
+            r15 = l15[j][1] if j < len(l15) else 0.0
+        if budget - total < 0.01:
+            break
+    if shares <= 0:
+        return 0.0, 0.0, 0.0, 0.0
+    return round(shares, 2), total, sum5 / shares, sum15 / shares
+
+
 @dataclass
 class PairPaper:
     """Decides paper buys from successive order-book snapshots of one nested pair."""
     max_cost: float = 1.00       # buy at or below this per pair, fees included; the safe
                                  # pair always pays >= $1, so up to $1.00 it cannot lose
     min_shares: float = 5.0
-    usd: float = 20.0            # per pair trade
-    max_trades: int = 1          # per 15-minute market
+    usd: float = 50.0            # most spent on one buy
+    market_usd: float = 100.0    # most spent on one 15-minute market
+    max_trades: int = 3          # buys per 15-minute market
     strike_margin_bp: float = 0.5   # skip when the starting prices are closer than this many
                                     # basis points of the price (0.5 bp ~ $3 on Bitcoin)
     trades: list[PairTrade] = field(default_factory=list)
-    _pending: dict = field(default_factory=dict)   # start15 -> (pair, cost, p5, p15) seen last time
+    _pending: dict = field(default_factory=dict)   # start15 -> pair seen cheap last time
     _count: dict = field(default_factory=dict)
+    _spent: dict = field(default_factory=dict)
+    _used: dict = field(default_factory=dict)      # start15 -> {(tf, side, price): shares taken}
+
+    def _remaining(self, start15: int, asks: dict) -> dict:
+        """The books minus what our own earlier paper buys in this market took."""
+        used = self._used.get(start15, {})
+        out = {}
+        for key, levels in asks.items():
+            lv = []
+            for price, size in ladder(levels):
+                size -= used.get((key[0], key[1], round(price, 4)), 0.0)
+                if size > 1e-9:
+                    lv.append((price, size))
+            out[key] = lv
+        return out
 
     def on_snapshot(self, ts: float, start15: int, asks: dict, k5: float | None,
                     k15: float | None) -> PairTrade | None:
         margin = (k15 or 0.0) * self.strike_margin_bp / 1e4
         pair = choose_pair(k5, k15, margin)
-        if pair is None or self._count.get(start15, 0) >= self.max_trades:
+        left = min(self.usd, self.market_usd - self._spent.get(start15, 0.0))
+        if pair is None or self._count.get(start15, 0) >= self.max_trades or left < 1.0:
             self._pending.pop(start15, None)
             return None
-        cost, size, p5, p15 = pair_quote(asks, pair)
-        prev = self._pending.get(start15)
-        cheap = cost <= self.max_cost and size >= self.min_shares
-        if not cheap:
+        books = self._remaining(start15, asks)
+        best = {k: (v[0] if v else (None, 0.0)) for k, v in books.items()}
+        cost = pair_quote(best, pair)[0]
+        if cost > self.max_cost:
             self._pending.pop(start15, None)
             return None
-        if prev is None or prev[0] != pair:
-            self._pending[start15] = (pair, cost, p5, p15)
-            return None                      # wait one snapshot: the quotes must persist
-        # second cheap snapshot in a row: buy at the worse of the two prices seen
-        q5, q15 = max(p5, prev[2]), max(p15, prev[3])
-        unit = q5 + q15 + fee(q5) + fee(q15)
-        if unit > self.max_cost:
-            self._pending[start15] = (pair, cost, p5, p15)
-            return None
-        shares = min(size, self.usd / unit)
+        if self._pending.get(start15) != pair:
+            self._pending[start15] = pair
+            return None                      # look again: the quotes must still be there
+        shares, total, p5, p15 = pair_depth(books, pair, self.max_cost, left)
+        self._pending.pop(start15, None)
         if shares < self.min_shares:
             return None
-        self._pending.pop(start15, None)
+        s5, s15 = legs(pair)
+        used = self._used.setdefault(start15, {})
+        for tf, side in (("5m", s5), ("15m", s15)):    # mark the levels we took
+            need = shares
+            for price, size in books[(tf, side)]:
+                if need <= 1e-9:
+                    break
+                take = min(size, need)
+                key = (tf, side, round(price, 4))
+                used[key] = used.get(key, 0.0) + take
+                need -= take
         self._count[start15] = self._count.get(start15, 0) + 1
-        trade = PairTrade(start15, pair, round(shares, 2), q5, q15, unit, ts)
+        self._spent[start15] = self._spent.get(start15, 0.0) + total
+        trade = PairTrade(start15, pair, shares, p5, p15, total / shares, ts)
         self.trades.append(trade)
         return trade
 
@@ -133,6 +203,7 @@ class PairPaper:
         """Put back a paper buy from a previous run that has not been settled yet."""
         self.trades.append(trade)
         self._count[trade.start15] = self._count.get(trade.start15, 0) + 1
+        self._spent[trade.start15] = self._spent.get(trade.start15, 0.0) + trade.shares * trade.cost
 
     def settle(self, start15: int, winner5: str, winner15: str) -> list[PairTrade]:
         """Official winners ('UP'/'DOWN') for both markets; returns the settled trades."""
@@ -143,6 +214,7 @@ class PairPaper:
             s5, s15 = legs(t.pair)
             t.payoff = float((winner5 == s5.upper()) + (winner15 == s15.upper()))
             out.append(t)
+        self._used.pop(start15, None)
         return out
 
 

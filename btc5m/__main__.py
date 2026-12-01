@@ -171,7 +171,8 @@ def cmd_pairs(args: argparse.Namespace) -> int:
 
     signal.signal(signal.SIGTERM, stop)
     coins = [c.strip().lower() for c in args.coins.split(",") if c.strip()]
-    papers = {c: PairPaper(max_cost=args.max_cost, usd=args.usd,
+    papers = {c: PairPaper(max_cost=args.max_cost, usd=args.usd, market_usd=args.market_usd,
+                           max_trades=args.max_trades,
                            strike_margin_bp=args.strike_margin_bp) for c in coins}
     out = Path(args.data_dir or Config().data_dir) / "pairs"
     try:
@@ -256,7 +257,9 @@ def main(argv: list[str] | None = None) -> int:
 
     pa = sub.add_parser("pairs", help="paper-trade the nested 5m/15m Bitcoin pair (no orders)")
     pa.add_argument("--max-cost", type=float, default=1.00, help="per pair, fees included")
-    pa.add_argument("--usd", type=float, default=20.0, help="per paper trade")
+    pa.add_argument("--usd", type=float, default=50.0, help="most spent on one paper buy")
+    pa.add_argument("--market-usd", type=float, default=100.0, help="most spent on one 15m market")
+    pa.add_argument("--max-trades", type=int, default=3, help="paper buys per 15m market")
     pa.add_argument("--strike-margin-bp", type=float, default=0.5,
                     help="skip when the two starting prices are closer than this (basis points)")
     pa.add_argument("--coins", default="btc,eth,sol,xrp")

@@ -39,6 +39,11 @@ def _append(path: Path, row: list, header: list) -> None:
         w.writerow(row)
 
 
+def _asks(book) -> list[tuple[float, float]]:
+    """All ask levels of a book, cheapest first."""
+    return sorted((float(l.price), float(l.size)) for l in book.asks if float(l.size) > 0)
+
+
 def _best_ask(book) -> tuple[float | None, float]:
     if not book.asks:
         return None, 0.0
@@ -187,7 +192,8 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
                 log(f"pairs {coin} books: {exc!r}")
                 await asyncio.sleep(1.0)
                 continue
-            asks = {ids[str(b.asset_id)]: _best_ask(b) for b in books if str(b.asset_id) in ids}
+            ladders = {ids[str(b.asset_id)]: _asks(b) for b in books if str(b.asset_id) in ids}
+            asks = {k: (v[0] if v else (None, 0.0)) for k, v in ladders.items()}
             if len(asks) < 4:
                 await asyncio.sleep(1.0)
                 continue
@@ -203,7 +209,7 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
                                round(cb, 4), sb, k5, k15],
                         ["ts", "start15", "sec5", "cost_a", "size_a", "cost_b", "size_b",
                          "k5_est", "k15_est"])
-            trade = pp.on_snapshot(t, s15, asks, k5, k15)
+            trade = pp.on_snapshot(t, s15, ladders, k5, k15)
             # A first cheap sighting is confirmed on a second look 0.25 s later (about
             # how long a real order takes to reach the exchange), not a full second.
             confirm = trade is None and pp.waiting(s15) and not confirm
@@ -213,7 +219,8 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
                          round(trade.cost, 4), k5, k15],
                         ["ts", "start15", "pair", "shares", "p5", "p15", "cost", "k5_est", "k15_est"])
                 log(f"PAPER BUY {coin} {s15}: pair {trade.pair} {trade.shares:.2f} at "
-                    f"{trade.p5:.3f} + {trade.p15:.3f} (cost {trade.cost:.4f}/pair)")
+                    f"{trade.p5:.3f} + {trade.p15:.3f} avg (cost {trade.cost:.4f}/pair, "
+                    f"${trade.shares * trade.cost:.2f})")
             await asyncio.sleep(CONFIRM_S if confirm else max(0.0, 1.0 - (time.time() - t)))
         log(f"{datetime.fromtimestamp(s15, timezone.utc):%m-%d %H:%M} {coin}: {seen} snapshots, "
             f"{logged} <= {LOG_BELOW}; strikes est 5m {k5} 15m {k15}")
@@ -235,9 +242,9 @@ async def run_pairs(out: Path, papers: dict[str, PairPaper], log=print) -> None:
         tasks += [asyncio.create_task(_coin_loop(pub, c, pp, bufs[c], out / c, log))
                   for c, pp in papers.items()]
         any_pp = next(iter(papers.values()))
-        log(f"pairs: paper only, coins {', '.join(papers)}; buy when a pair costs <= "
-            f"{any_pp.max_cost} incl. fees, ${any_pp.usd:g} per trade, skip strikes within "
-            f"{any_pp.strike_margin_bp:g} bp")
+        log(f"pairs: paper only, coins {', '.join(papers)}; buy the book while a pair costs <= "
+            f"{any_pp.max_cost} incl. fees, up to ${any_pp.usd:g} a buy, {any_pp.max_trades} buys "
+            f"and ${any_pp.market_usd:g} a market; skip strikes within {any_pp.strike_margin_bp:g} bp")
         try:
             await asyncio.gather(*tasks)
         finally:
