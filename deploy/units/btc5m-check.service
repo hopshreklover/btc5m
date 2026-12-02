@@ -1,0 +1,12 @@
+[Unit]
+Description=btc5m: replay the strategy and re-settle the paper log against the latest real results
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/btc5m
+EnvironmentFile=-/root/secrets/btc5m.env
+ExecStart=/root/btc5m/.venv/bin/python -m btc5m --config config.toml check --days 14
+Nice=10
+MemoryMax=500M
+TimeoutStartSec=3600

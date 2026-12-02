@@ -1,0 +1,13 @@
+[Unit]
+Description=btc5m: read-only results page
+After=network-online.target
+
+[Service]
+WorkingDirectory=/root/btc5m
+ExecStart=/root/btc5m/.venv/bin/python -m btc5m dashboard --mode paper-rest --host 0.0.0.0 --port 8501
+Restart=always
+RestartSec=10
+MemoryMax=80M
+
+[Install]
+WantedBy=multi-user.target

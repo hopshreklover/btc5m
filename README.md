@@ -239,6 +239,20 @@ stops opening positions until you delete it.
   overconfident. Re-run it on your own recordings after a few days of paper
   trading: `python -m btc5m calibrate --recordings "data/recordings/*.jsonl"`.
 
+## Deploying (droplet)
+
+`deploy/` holds the systemd units and `deploy/services.conf`, which says which
+services run. `btc5m-update.timer` runs `deploy/update.sh` every 10 minutes: it
+fetches `main`, fast-forwards, runs the whole test suite, and only if that passes
+applies `deploy/services.conf` and restarts the services; on a test failure it
+rolls the checkout back. One-time setup on the droplet:
+
+```bash
+cd /root/btc5m && git pull && bash deploy/apply.sh restart
+```
+
+Nothing in `deploy/` can start live trading (a test checks this).
+
 ## Layout
 
 ```
@@ -260,5 +274,5 @@ btc5m/
   coinbase.py       price download
   calibrate.py      model scoring
   sim.py            synthetic market for offline runs
-tests/              65 tests, no network needed
+tests/              68 tests, no network needed
 ```

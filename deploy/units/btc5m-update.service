@@ -1,0 +1,10 @@
+[Unit]
+Description=btc5m: pull from GitHub, run the tests, deploy if they pass
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/btc5m
+ExecStart=/bin/bash /root/btc5m/deploy/update.sh
+Nice=10
+TimeoutStartSec=900

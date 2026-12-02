@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the btc5m holding-up check every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 00/6:20:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
