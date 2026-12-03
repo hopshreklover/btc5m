@@ -158,8 +158,11 @@ class PairPaper:
         return out
 
     def on_snapshot(self, ts: float, start15: int, asks: dict, k5: float | None,
-                    k15: float | None) -> PairTrade | None:
-        margin = (k15 or 0.0) * self.strike_margin_bp / 1e4
+                    k15: float | None, margin_bp: float | None = None) -> PairTrade | None:
+        """`margin_bp` overrides strike_margin_bp, e.g. when the starting prices come
+        from a less exact source than the oracle."""
+        bp = self.strike_margin_bp if margin_bp is None else margin_bp
+        margin = (k15 or 0.0) * bp / 1e4
         pair = choose_pair(k5, k15, margin)
         left = min(self.usd, self.market_usd - self._spent.get(start15, 0.0))
         if pair is None or self._count.get(start15, 0) >= self.max_trades or left < 1.0:

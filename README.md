@@ -171,6 +171,14 @@ scores them against the official results. Starting prices are not published
 during the market, so a live version would have to compute them from the
 oracle, as the bot already does.
 
+The public oracle stream went silent in late November 2026, which stopped all
+pair trades (no starting prices, no pairing). When it is silent the pair bot
+now takes the starting prices from Binance 1-second prices instead
+(`research/strike_calib.py`): on 1,025 settled pairs per coin the official
+price matches Binance two seconds earlier to a median 0.3 bp, and with a 3 bp
+margin none of the 4,100 pairs would have got the wrong pairing (10-15% of
+markets are skipped as too close to call).
+
 Small, and not yet proven: which of the two columns is closer to the truth
 depends on queue position, which trade data cannot show. Paper results land in
 `data/paper-rest/`; the `live` command refuses this strategy until the live
@@ -274,5 +282,5 @@ btc5m/
   coinbase.py       price download
   calibrate.py      model scoring
   sim.py            synthetic market for offline runs
-tests/              68 tests, no network needed
+tests/              70 tests, no network needed
 ```

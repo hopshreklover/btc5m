@@ -21,8 +21,48 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import Config
-from .history import GAMMA, _get_json, parse_market
-from .pairs import PairPaper, PairTrade, TickBuffer, choose_pair, pair_quote
+from .history import GAMMA, KLINES, _get_json, kline_rows, parse_market
+from .pairs import PairPaper, PairTrade, TickBuffer, choose_pair, pair_quote, twap
+
+# When the oracle stream is silent, starting prices come from Binance 1-second
+# prices instead (research/strike_calib.py measures how far off that can be).
+BINANCE = {"btc": "BTCUSDT", "eth": "ETHUSDT", "sol": "SOLUSDT", "xrp": "XRPUSDT"}
+# Calibrated on 1,025 settled pairs per coin (Nov 2026): the oracle at t matches
+# Binance at t - 2 s (median error 0.3 bp, p99 2.0-2.5 bp); with a 2 or 3 bp margin
+# none of the 4,100 pairs got the wrong pairing, 3 bp skips 10-15% of markets.
+BINANCE_SHIFT_S = -2         # the oracle at t is Binance at t + shift
+BINANCE_MARGIN_BP = 3.0      # skip pairs whose starting prices are closer than this
+
+
+async def _binance_twap(symbol: str, boundary: int, shift: int = BINANCE_SHIFT_S) -> float | None:
+    """60-second average of Binance 1s prices up to `boundary`, or None."""
+    b = boundary + shift
+    try:
+        raw = await asyncio.to_thread(
+            _get_json, KLINES.format(symbol=symbol, limit=62, ms=(b - 61) * 1000), 3)
+    except Exception:  # noqa: BLE001 - try again on the next snapshot
+        return None
+    ticks = [(t - shift, p) for t, p in kline_rows(raw) if b - 60 < t <= b]
+    if not ticks or ticks[-1][0] < boundary:      # last second not published yet
+        return None
+    return twap(ticks, boundary)
+
+
+async def _strikes(coin: str, s15: int, buf: TickBuffer, cache: dict,
+                   oracle_bp: float) -> tuple[float | None, float | None, float]:
+    """(k5, k15, margin_bp): from the oracle when it has both, else from Binance."""
+    k15, k5 = buf.twap(s15), buf.twap(s15 + 600)
+    if k15 is not None and k5 is not None:
+        return k5, k15, oracle_bp
+    sym = BINANCE.get(coin)
+    if sym is None:
+        return None, None, oracle_bp
+    now = time.time()
+    if cache.get("k15") is None and now >= s15 + 2:
+        cache["k15"] = await _binance_twap(sym, s15)
+    if cache.get("k5") is None and now >= s15 + 602:
+        cache["k5"] = await _binance_twap(sym, s15 + 600)
+    return cache.get("k5"), cache.get("k15"), BINANCE_MARGIN_BP
 
 CONFIRM_S = 0.25     # second look after a first cheap snapshot
 LOG_BELOW = 1.01      # log the safe pairing (by the estimated strikes) when it costs this or less;
@@ -183,6 +223,8 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
         path = out / f"books-{datetime.fromtimestamp(s15, timezone.utc):%Y%m%d}.csv"
         seen = logged = 0
         k5 = k15 = None
+        cache: dict = {}
+        margin_bp = pp.strike_margin_bp
         confirm = False
         while time.time() < s15 + 900 - 2:
             t = time.time()
@@ -197,19 +239,19 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
             if len(asks) < 4:
                 await asyncio.sleep(1.0)
                 continue
-            k15, k5 = buf.twap(s15), buf.twap(s15 + 600)
+            k5, k15, margin_bp = await _strikes(coin, s15, buf, cache, pp.strike_margin_bp)
             est.update(k5=k5, k15=k15)
             seen += 1
             ca, sa, _, _ = pair_quote(asks, "a")
             cb, sb, _, _ = pair_quote(asks, "b")
-            safe = choose_pair(k5, k15, (k15 or 0.0) * pp.strike_margin_bp / 1e4)
+            safe = choose_pair(k5, k15, (k15 or 0.0) * margin_bp / 1e4)
             if safe and (ca if safe == "a" else cb) <= LOG_BELOW:
                 logged += 1
                 _append(path, [round(t, 2), s15, round(t - s15 - 600, 1), round(ca, 4), sa,
                                round(cb, 4), sb, k5, k15],
                         ["ts", "start15", "sec5", "cost_a", "size_a", "cost_b", "size_b",
                          "k5_est", "k15_est"])
-            trade = pp.on_snapshot(t, s15, ladders, k5, k15)
+            trade = pp.on_snapshot(t, s15, ladders, k5, k15, margin_bp)
             # A first cheap sighting is confirmed on a second look 0.25 s later (about
             # how long a real order takes to reach the exchange), not a full second.
             confirm = trade is None and pp.waiting(s15) and not confirm

@@ -143,3 +143,41 @@ def test_repeat_buys_do_not_take_the_same_quotes_twice_and_respect_the_budget():
     assert thin.on_snapshot(1.25, 900, few, 64000.0, 64010.0).shares == pytest.approx(10.0)
     thin.on_snapshot(2.0, 900, few, 64000.0, 64010.0)
     assert thin.on_snapshot(2.25, 900, few, 64000.0, 64010.0) is None  # those 10 already taken
+
+
+def test_margin_override_skips_close_strikes_for_a_rougher_price_source():
+    pp = PairPaper()
+    cheap = asks(u5=0.40, d15=0.50)
+    k5, k15 = 64000.0, 64010.0                               # 1.6 bp apart
+    pp.on_snapshot(1.0, 900, cheap, k5, k15, margin_bp=3.0)
+    assert pp.on_snapshot(1.25, 900, cheap, k5, k15, margin_bp=3.0) is None
+    pp.on_snapshot(2.0, 900, cheap, k5, k15)                 # default 0.5 bp: allowed
+    assert pp.on_snapshot(2.25, 900, cheap, k5, k15) is not None
+
+
+def test_binance_strikes_from_klines(monkeypatch):
+    import asyncio
+
+    from btc5m import pairs_live
+
+    def fake_get_json(url, tries=5):
+        start_ms = int(url.split("startTime=")[1])
+        return [[start_ms + i * 1000, "0", "0", "0", str(100.0 + i), "0"] for i in range(62)]
+
+    monkeypatch.setattr(pairs_live, "_get_json", fake_get_json)
+    got = asyncio.run(pairs_live._binance_twap("BTCUSDT", 1_000_000, shift=0))
+    # a candle opening at second t is the price known at t + 1, so the 60 s up to b
+    # are candles 1 .. 60 (prices 101 .. 160), as in history.kline_rows
+    assert got == pytest.approx(sum(100.0 + i for i in range(1, 61)) / 60)
+
+    urls = []
+    monkeypatch.setattr(pairs_live, "_get_json", lambda url, tries=5: urls.append(url) or fake_get_json(url))
+    shifted = asyncio.run(pairs_live._binance_twap("BTCUSDT", 1_000_000, shift=-2))
+    assert "startTime=%d" % ((1_000_000 - 2 - 61) * 1000) in urls[0]   # two seconds earlier
+    assert shifted == pytest.approx(got)
+
+    def partial(url, tries=5):                      # the boundary second is missing
+        return fake_get_json(url)[:58]
+
+    monkeypatch.setattr(pairs_live, "_get_json", partial)
+    assert asyncio.run(pairs_live._binance_twap("BTCUSDT", 1_000_000, shift=0)) is None

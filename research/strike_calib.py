@@ -34,7 +34,7 @@ def main(coin, root):
     fetch_prices(starts[0] - 180, starts[-1] + 900, path, log=lambda m: None, symbol=SYMBOLS[coin])
     prices = Prices.load(path)
     print(f"== {coin}: {len(settled)} settled pairs, Binance prices {len(prices.values)} s")
-    for shift in (-2, -1, 0, 1):
+    for shift in (-4, -3, -2, -1, 0):
         errs, rows = [], []
         for r in settled:
             s = int(r["start15"])
