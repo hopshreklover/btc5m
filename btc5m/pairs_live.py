@@ -1,10 +1,13 @@
-"""`python -m btc5m pairs`: paper-trade the nested 5m/15m pairs on live data.
+"""`python -m btc5m pairs`: paper-trade nested market pairs on live data.
 
-Places no orders. For each coin (default Bitcoin, Ethereum, Solana, XRP) it
-streams the coin's oracle price (for the starting prices), reads the four order
-books once a second during the last 5 minutes of every 15-minute market, makes
-paper buys with `pairs.PairPaper`, and settles them with the official results.
-Files in OUT/<coin>/ (default data/pairs/<coin>/):
+Places no orders. A nest is a short market and a longer one ending at the same
+moment, which settle on the same final price: 5m in 15m, 15m in 1h, 5m in 1h.
+For each coin (default Bitcoin, Ethereum, Solana, XRP) and nest it reads the four
+order books once a second while the short market runs, takes the starting prices
+from the oracle stream (or Binance when the stream is silent), makes paper buys
+with `pairs.PairPaper`, and settles them with the official results.
+Files in OUT/<coin>/ for 5m-15m, OUT/<coin>-15m1h/ and OUT/<coin>-5m1h/ for the
+hourly nests (default OUT data/pairs); "5m"/"15m" columns mean short/long leg:
   books-YYYYMMDD.csv   snapshots where the safe pairing cost <= 1.01
   trades.csv           paper buys
   settled.csv          official strikes and winners, with the bot's own estimates
@@ -33,6 +36,17 @@ BINANCE = {"btc": "BTCUSDT", "eth": "ETHUSDT", "sol": "SOLUSDT", "xrp": "XRPUSDT
 BINANCE_SHIFT_S = -2         # the oracle at t is Binance at t + shift
 BINANCE_MARGIN_BP = 3.0      # skip pairs whose starting prices are closer than this
 
+LABEL = {300: "5m", 900: "15m", 3600: "1h"}
+# name -> (short, long) market lengths; the name is the folder suffix ("" keeps the
+# original 5m/15m folders as they were)
+NESTS = {"5m-15m": (300, 900), "15m-1h": (900, 3600), "5m-1h": (300, 3600)}
+
+
+def nest_dir(out: Path, coin: str, short_s: int, long_s: int) -> Path:
+    if (short_s, long_s) == (300, 900):
+        return out / coin
+    return out / f"{coin}-{LABEL[short_s]}{LABEL[long_s]}"
+
 
 async def _binance_twap(symbol: str, boundary: int, shift: int = BINANCE_SHIFT_S) -> float | None:
     """60-second average of Binance 1s prices up to `boundary`, or None."""
@@ -48,10 +62,13 @@ async def _binance_twap(symbol: str, boundary: int, shift: int = BINANCE_SHIFT_S
     return twap(ticks, boundary)
 
 
-async def _strikes(coin: str, s15: int, buf: TickBuffer, cache: dict,
-                   oracle_bp: float) -> tuple[float | None, float | None, float]:
-    """(k5, k15, margin_bp): from the oracle when it has both, else from Binance."""
-    k15, k5 = buf.twap(s15), buf.twap(s15 + 600)
+async def _strikes(coin: str, s15: int, buf: TickBuffer, cache: dict, oracle_bp: float,
+                   short_start: int | None = None) -> tuple[float | None, float | None, float]:
+    """(k_short, k_long, margin_bp) for the pair whose long market starts at s15 and
+    short one at short_start (default s15 + 600): from the oracle when it has both,
+    else from Binance."""
+    s5 = s15 + 600 if short_start is None else short_start
+    k15, k5 = buf.twap(s15), buf.twap(s5)
     if k15 is not None and k5 is not None:
         return k5, k15, oracle_bp
     sym = BINANCE.get(coin)
@@ -60,8 +77,8 @@ async def _strikes(coin: str, s15: int, buf: TickBuffer, cache: dict,
     now = time.time()
     if cache.get("k15") is None and now >= s15 + 2:
         cache["k15"] = await _binance_twap(sym, s15)
-    if cache.get("k5") is None and now >= s15 + 602:
-        cache["k5"] = await _binance_twap(sym, s15 + 600)
+    if cache.get("k5") is None and now >= s5 + 2:
+        cache["k5"] = await _binance_twap(sym, s5)
     return cache.get("k5"), cache.get("k15"), BINANCE_MARGIN_BP
 
 CONFIRM_S = 0.25     # second look after a first cheap snapshot
@@ -168,20 +185,22 @@ def resume(coin_dir: Path, pp: PairPaper, now: float, lookback_s: float = 6 * 36
     for path in sorted(coin_dir.glob("books-*.csv"))[-2:]:
         for r in _rows(path):
             s15 = int(r["start15"])
-            if s15 in settled or now - s15 > lookback_s or s15 + 900 > now:
+            if s15 in settled or now - s15 > lookback_s or s15 + pp.long_s > now:
                 continue
             todo[s15] = {"k5": _num(r.get("k5_est")), "k15": _num(r.get("k15_est"))}
     return todo
 
 
 async def _settle(coin: str, pp: PairPaper, s15: int, est: dict, out: Path, log) -> None:
-    await asyncio.sleep(max(0.0, s15 + 900 + 150 - time.time()))
+    lo, hi = pp.short_s, pp.long_s
+    s5 = s15 + hi - lo
+    await asyncio.sleep(max(0.0, s15 + hi + 150 - time.time()))
     for _ in range(20):
         try:
-            p15 = await asyncio.to_thread(_get_json, GAMMA.format(slug=f"{coin}-updown-15m-{s15}"), 2)
-            p5 = await asyncio.to_thread(_get_json, GAMMA.format(slug=f"{coin}-updown-5m-{s15 + 600}"), 2)
-            w15 = parse_market(p15, s15, Config(), 900)
-            w5 = parse_market(p5, s15 + 600, Config(), 300)
+            p15 = await asyncio.to_thread(_get_json, GAMMA.format(slug=f"{coin}-updown-{LABEL[hi]}-{s15}"), 2)
+            p5 = await asyncio.to_thread(_get_json, GAMMA.format(slug=f"{coin}-updown-{LABEL[lo]}-{s5}"), 2)
+            w15 = parse_market(p15, s15, Config(), hi)
+            w5 = parse_market(p5, s5, Config(), lo)
         except Exception:  # noqa: BLE001
             w15 = w5 = None
         if w15 and w5:
@@ -196,25 +215,28 @@ async def _settle(coin: str, pp: PairPaper, s15: int, est: dict, out: Path, log)
                         [s15, t.pair, official, t.shares, round(t.cost, 4), t.payoff, round(t.pnl, 4)],
                         ["start15", "pair", "official_pair", "shares", "cost", "payoff", "pnl"])
                 done = [x for x in pp.trades if x.pnl is not None]
-                log(f"SETTLE {coin} {s15}: pair {t.pair} paid {t.payoff:.0f}, pnl {t.pnl:+.2f}; "
-                    f"{coin} total {sum(x.pnl for x in done):+.2f} on {len(done)} trades")
+                log(f"SETTLE {out.name} {s15}: pair {t.pair} paid {t.payoff:.0f}, pnl {t.pnl:+.2f}; "
+                    f"{out.name} total {sum(x.pnl for x in done):+.2f} on {len(done)} trades")
             return
         await asyncio.sleep(30)
 
 
 async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, log) -> None:
+    lo, hi = pp.short_s, pp.long_s
+    name = out.name
     done: set[int] = set()
     while True:
         now = time.time()
-        s15 = int(now // 900 * 900)
-        if now - s15 < 600 or s15 in done:
+        s15 = int(now // hi * hi)
+        s5 = s15 + hi - lo
+        if now < s5 or s15 in done:
             await asyncio.sleep(1.0)
             continue
         done.add(s15)
-        m5 = await _tokens(f"{coin}-updown-5m-{s15 + 600}")
-        m15 = await _tokens(f"{coin}-updown-15m-{s15}")
+        m5 = await _tokens(f"{coin}-updown-{LABEL[lo]}-{s5}")
+        m15 = await _tokens(f"{coin}-updown-{LABEL[hi]}-{s15}")
         if not m5 or not m15:
-            log(f"pairs {coin} {s15}: markets not found")
+            log(f"pairs {name} {s15}: markets not found")
             continue
         est: dict = {}
         asyncio.create_task(_settle(coin, pp, s15, est, out, log))
@@ -226,12 +248,12 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
         cache: dict = {}
         margin_bp = pp.strike_margin_bp
         confirm = False
-        while time.time() < s15 + 900 - 2:
+        while time.time() < s15 + hi - 2:
             t = time.time()
             try:
                 books = await pub.get_order_books(token_ids=list(ids))
             except Exception as exc:  # noqa: BLE001
-                log(f"pairs {coin} books: {exc!r}")
+                log(f"pairs {name} books: {exc!r}")
                 await asyncio.sleep(1.0)
                 continue
             ladders = {ids[str(b.asset_id)]: _asks(b) for b in books if str(b.asset_id) in ids}
@@ -239,7 +261,7 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
             if len(asks) < 4:
                 await asyncio.sleep(1.0)
                 continue
-            k5, k15, margin_bp = await _strikes(coin, s15, buf, cache, pp.strike_margin_bp)
+            k5, k15, margin_bp = await _strikes(coin, s15, buf, cache, pp.strike_margin_bp, s5)
             est.update(k5=k5, k15=k15)
             seen += 1
             ca, sa, _, _ = pair_quote(asks, "a")
@@ -247,7 +269,7 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
             safe = choose_pair(k5, k15, (k15 or 0.0) * margin_bp / 1e4)
             if safe and (ca if safe == "a" else cb) <= LOG_BELOW:
                 logged += 1
-                _append(path, [round(t, 2), s15, round(t - s15 - 600, 1), round(ca, 4), sa,
+                _append(path, [round(t, 2), s15, round(t - s5, 1), round(ca, 4), sa,
                                round(cb, 4), sb, k5, k15],
                         ["ts", "start15", "sec5", "cost_a", "size_a", "cost_b", "size_b",
                          "k5_est", "k15_est"])
@@ -260,31 +282,42 @@ async def _coin_loop(pub, coin: str, pp: PairPaper, buf: TickBuffer, out: Path, 
                         [round(t, 2), s15, trade.pair, trade.shares, trade.p5, trade.p15,
                          round(trade.cost, 4), k5, k15],
                         ["ts", "start15", "pair", "shares", "p5", "p15", "cost", "k5_est", "k15_est"])
-                log(f"PAPER BUY {coin} {s15}: pair {trade.pair} {trade.shares:.2f} at "
+                log(f"PAPER BUY {name} {s15}: pair {trade.pair} {trade.shares:.2f} at "
                     f"{trade.p5:.3f} + {trade.p15:.3f} avg (cost {trade.cost:.4f}/pair, "
                     f"${trade.shares * trade.cost:.2f})")
             await asyncio.sleep(CONFIRM_S if confirm else max(0.0, 1.0 - (time.time() - t)))
-        log(f"{datetime.fromtimestamp(s15, timezone.utc):%m-%d %H:%M} {coin}: {seen} snapshots, "
-            f"{logged} <= {LOG_BELOW}; strikes est 5m {k5} 15m {k15}")
+        log(f"{datetime.fromtimestamp(s15, timezone.utc):%m-%d %H:%M} {name}: {seen} snapshots, "
+            f"{logged} <= {LOG_BELOW}; strikes est {LABEL[lo]} {k5} {LABEL[hi]} {k15} "
+            f"(margin {margin_bp:g} bp)")
 
 
-async def run_pairs(out: Path, papers: dict[str, PairPaper], log=print) -> None:
+async def run_pairs(out: Path, papers: dict[str, PairPaper], log=print,
+                    nests: list[str] | None = None) -> None:
+    """`papers` holds one PairPaper per coin with the limits; each nest gets its own
+    copy of it, and the nests of one coin share what their paper buys took."""
     from polymarket import AsyncPublicClient
 
-    bufs = {c: TickBuffer() for c in papers}
+    nests = list(NESTS) if nests is None else nests
+    bufs = {c: TickBuffer(keep_s=3700.0) for c in papers}
+    runs = []                                   # (coin, paper, folder)
+    for c, base in papers.items():
+        for n in nests:
+            lo, hi = NESTS[n]
+            pp = base if (lo, hi) == (base.short_s, base.long_s) else base.clone(lo, hi)
+            runs.append((c, pp, nest_dir(out, c, lo, hi)))
     async with AsyncPublicClient() as pub:
         tasks = [asyncio.create_task(_oracle(pub, bufs, log))]
-        for c, pp in papers.items():
-            todo = resume(out / c, pp, time.time())
+        for c, pp, d in runs:
+            todo = resume(d, pp, time.time())
             if todo:
-                log(f"pairs {c}: resuming {len(todo)} unsettled market(s), "
+                log(f"pairs {d.name}: resuming {len(todo)} unsettled market(s), "
                     f"{sum(1 for t in pp.trades if t.payoff is None)} open paper trade(s)")
             for s15, est in todo.items():
-                tasks.append(asyncio.create_task(_settle(c, pp, s15, est, out / c, log)))
-        tasks += [asyncio.create_task(_coin_loop(pub, c, pp, bufs[c], out / c, log))
-                  for c, pp in papers.items()]
+                tasks.append(asyncio.create_task(_settle(c, pp, s15, est, d, log)))
+        tasks += [asyncio.create_task(_coin_loop(pub, c, pp, bufs[c], d, log)) for c, pp, d in runs]
         any_pp = next(iter(papers.values()))
-        log(f"pairs: paper only, coins {', '.join(papers)}; buy the book while a pair costs <= "
+        log(f"pairs: paper only, coins {', '.join(papers)}, nests {', '.join(nests)}; "
+            f"buy the book while a pair costs <= "
             f"{any_pp.max_cost} incl. fees, up to ${any_pp.usd:g} a buy, {any_pp.max_trades} buys "
             f"and ${any_pp.market_usd:g} a market; skip strikes within {any_pp.strike_margin_bp:g} bp")
         try:

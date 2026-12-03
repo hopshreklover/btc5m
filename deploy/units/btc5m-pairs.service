@@ -1,5 +1,5 @@
 [Unit]
-Description=btc5m: paper-trade the nested 5m/15m pairs (no orders)
+Description=btc5m: paper-trade nested market pairs (no orders)
 After=network-online.target
 
 [Service]

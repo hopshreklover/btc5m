@@ -129,7 +129,12 @@ def pair_depth(asks: dict, pair: str, max_cost: float, budget: float,
 
 @dataclass
 class PairPaper:
-    """Decides paper buys from successive order-book snapshots of one nested pair."""
+    """Decides paper buys from successive order-book snapshots of one nested pair.
+
+    A pair is a short market and a longer one that end at the same moment (5m in
+    15m, 15m in 1h, 5m in 1h); in the code and files the short leg is called "5m"
+    and the long one "15m" whatever their lengths, and markets are named by the
+    long market's start (`start15`)."""
     max_cost: float = 1.00       # buy at or below this per pair, fees included; the safe
                                  # pair always pays >= $1, so up to $1.00 it cannot lose
     min_shares: float = 5.0
@@ -138,20 +143,36 @@ class PairPaper:
     max_trades: int = 3          # buys per 15-minute market
     strike_margin_bp: float = 0.5   # skip when the starting prices are closer than this many
                                     # basis points of the price (0.5 bp ~ $3 on Bitcoin)
+    short_s: int = 300
+    long_s: int = 900
+    # Shares our own paper buys took, {(market length, market start, side, price): shares}.
+    # Pairs that share a market (at the top of the hour the last 15m market is in two
+    # pairs) are given the same dict, so the same quotes are never bought twice.
+    used: dict = field(default_factory=dict)
     trades: list[PairTrade] = field(default_factory=list)
     _pending: dict = field(default_factory=dict)   # start15 -> pair seen cheap last time
     _count: dict = field(default_factory=dict)
     _spent: dict = field(default_factory=dict)
-    _used: dict = field(default_factory=dict)      # start15 -> {(tf, side, price): shares taken}
+
+    def clone(self, short_s: int, long_s: int, used: dict | None = None) -> "PairPaper":
+        """Same limits for another pair of market lengths, with no trades."""
+        return PairPaper(max_cost=self.max_cost, min_shares=self.min_shares, usd=self.usd,
+                         market_usd=self.market_usd, max_trades=self.max_trades,
+                         strike_margin_bp=self.strike_margin_bp, short_s=short_s,
+                         long_s=long_s, used=self.used if used is None else used)
+
+    def _market(self, start15: int, role: str, side: str, price: float) -> tuple:
+        if role == "5m":
+            return (self.short_s, start15 + self.long_s - self.short_s, side, round(price, 4))
+        return (self.long_s, start15, side, round(price, 4))
 
     def _remaining(self, start15: int, asks: dict) -> dict:
-        """The books minus what our own earlier paper buys in this market took."""
-        used = self._used.get(start15, {})
+        """The books minus what our own earlier paper buys took."""
         out = {}
         for key, levels in asks.items():
             lv = []
             for price, size in ladder(levels):
-                size -= used.get((key[0], key[1], round(price, 4)), 0.0)
+                size -= self.used.get(self._market(start15, key[0], key[1], price), 0.0)
                 if size > 1e-9:
                     lv.append((price, size))
             out[key] = lv
@@ -182,15 +203,14 @@ class PairPaper:
         if shares < self.min_shares:
             return None
         s5, s15 = legs(pair)
-        used = self._used.setdefault(start15, {})
         for tf, side in (("5m", s5), ("15m", s15)):    # mark the levels we took
             need = shares
             for price, size in books[(tf, side)]:
                 if need <= 1e-9:
                     break
                 take = min(size, need)
-                key = (tf, side, round(price, 4))
-                used[key] = used.get(key, 0.0) + take
+                key = self._market(start15, tf, side, price)
+                self.used[key] = self.used.get(key, 0.0) + take
                 need -= take
         self._count[start15] = self._count.get(start15, 0) + 1
         self._spent[start15] = self._spent.get(start15, 0.0) + total
@@ -217,7 +237,9 @@ class PairPaper:
             s5, s15 = legs(t.pair)
             t.payoff = float((winner5 == s5.upper()) + (winner15 == s15.upper()))
             out.append(t)
-        self._used.pop(start15, None)
+        end = start15 + self.long_s                       # every market ending now is over
+        for key in [k for k in self.used if k[0] + k[1] <= end]:
+            del self.used[key]
         return out
 
 

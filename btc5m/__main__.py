@@ -175,8 +175,9 @@ def cmd_pairs(args: argparse.Namespace) -> int:
                            max_trades=args.max_trades,
                            strike_margin_bp=args.strike_margin_bp) for c in coins}
     out = Path(args.data_dir or Config().data_dir) / "pairs"
+    nests = [n.strip() for n in args.nests.split(",") if n.strip()]
     try:
-        asyncio.run(run_pairs(out, papers, log=lambda m: print(m, flush=True)))
+        asyncio.run(run_pairs(out, papers, log=lambda m: print(m, flush=True), nests=nests))
     except KeyboardInterrupt:
         pass
     return 0
@@ -255,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     ck.add_argument("--days", type=float, default=14.0)
     ck.add_argument("--no-fetch", action="store_true", help="use what is already downloaded")
 
-    pa = sub.add_parser("pairs", help="paper-trade the nested 5m/15m Bitcoin pair (no orders)")
+    pa = sub.add_parser("pairs", help="paper-trade nested market pairs (no orders)")
     pa.add_argument("--max-cost", type=float, default=1.00, help="per pair, fees included")
     pa.add_argument("--usd", type=float, default=50.0, help="most spent on one paper buy")
     pa.add_argument("--market-usd", type=float, default=100.0, help="most spent on one 15m market")
@@ -263,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
     pa.add_argument("--strike-margin-bp", type=float, default=0.5,
                     help="skip when the two starting prices are closer than this (basis points)")
     pa.add_argument("--coins", default="btc,eth,sol,xrp")
+    pa.add_argument("--nests", default="5m-15m,15m-1h,5m-1h",
+                    help="pairs of market lengths that end together")
 
     da = sub.add_parser("dashboard", help="serve a read-only results page")
     da.add_argument("--mode", default="paper")

@@ -145,15 +145,16 @@ def _pairs_section(directory: Path) -> str:
         return ""
     recent.sort(key=lambda r: r[1], reverse=True)
     return (
-        "<h2>Nested 5m/15m pairs (paper)</h2>"
-        "<p class='note'>Buys the last 5-minute market and the 15-minute market it ends with, "
+        "<h2>Nested pairs (paper)</h2>"
+        "<p class='note'>Buys a short market and the longer one it ends with (BTC = 5m in 15m, "
+        "BTC-15M1H = 15m in 1h, BTC-5M1H = 5m in 1h), "
         "on the side that pays at least $1 whatever happens ($2 when the price finishes between "
         "the two starting prices), buying down the order book while each pair costs $1.00 or less with fees, confirmed on a "
         f"second look at the order book. Settled so far: {tot_n} trades, P&amp;L "
         f"{_money(tot_pnl)} on {tot_staked:,.2f} staked; {tot_open} waiting for results.</p>"
         + _table(["Coin", "Markets watched", "Paper buys", "Settled", "P&L", "Staked", "Return",
                   "Paid $2", "Wrong pairing"], table)
-        + (_table(["Coin", "Time (UTC)", "Pair", "Shares", "5m price", "15m price", "Cost/pair"],
+        + (_table(["Coin", "Time (UTC)", "Pair", "Shares", "Short leg", "Long leg", "Cost/pair"],
                   recent[:10]) if recent else ""))
 
 

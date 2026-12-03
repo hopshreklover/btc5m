@@ -181,3 +181,43 @@ def test_binance_strikes_from_klines(monkeypatch):
 
     monkeypatch.setattr(pairs_live, "_get_json", partial)
     assert asyncio.run(pairs_live._binance_twap("BTCUSDT", 1_000_000, shift=0)) is None
+
+
+def test_hourly_nests_share_the_quotes_of_a_market_they_both_use(tmp_path):
+    from btc5m.pairs_live import nest_dir
+
+    h = 3600 * 500
+    base = PairPaper(usd=50.0, market_usd=100.0)                 # 5m in 15m
+    hour = base.clone(900, 3600)                                 # 15m in 1h, same store
+    assert hour.used is base.used and hour.trades == [] and hour.long_s == 3600
+    # The last 15m market of the hour (start h+2700) is the long leg of the 5m/15m
+    # pair and the short leg of the 15m/1h pair. Both want its Down side.
+    only20 = [(0.50, 20.0)]
+    b5 = {("5m", "up"): [(0.40, 100.0)], ("5m", "down"): [(0.62, 100.0)],
+          ("15m", "up"): [(0.52, 100.0)], ("15m", "down"): only20}
+    bh = {("5m", "up"): [(0.52, 100.0)], ("5m", "down"): only20,
+          ("15m", "up"): [(0.40, 100.0)], ("15m", "down"): [(0.62, 100.0)]}
+    base.on_snapshot(1.0, h + 2700, b5, 100.0, 110.0)
+    t = base.on_snapshot(1.25, h + 2700, b5, 100.0, 110.0)
+    assert t is not None and t.pair == "a" and t.shares == pytest.approx(20.0)
+    hour.on_snapshot(2.0, h, bh, 110.0, 100.0)                   # 15m strike above the 1h one: "b"
+    assert hour.on_snapshot(2.25, h, bh, 110.0, 100.0) is None   # those 20 are already ours
+    assert any(k[:2] == (900, h + 2700) for k in base.used)
+    base.settle(h + 2700, "UP", "DOWN")                          # all three markets end at h+3600
+    assert base.used == {}
+    assert nest_dir(tmp_path, "btc", 300, 900) == tmp_path / "btc"
+    assert nest_dir(tmp_path, "eth", 900, 3600) == tmp_path / "eth-15m1h"
+    assert nest_dir(tmp_path, "sol", 300, 3600) == tmp_path / "sol-5m1h"
+
+
+def test_hourly_strikes_use_the_short_markets_own_start():
+    import asyncio
+
+    from btc5m import pairs_live
+
+    buf = TickBuffer(keep_s=3700.0)
+    h = 3600 * 500
+    for t in range(h - 100, h + 3400):
+        buf.add(float(t), 100.0 if t <= h else 120.0)
+    k5, k15, bp = asyncio.run(pairs_live._strikes("btc", h, buf, {}, 0.5, short_start=h + 2700))
+    assert (k5, k15, bp) == (120.0, 100.0, 0.5)                 # oracle values, oracle margin

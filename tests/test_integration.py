@@ -549,4 +549,4 @@ def test_dashboard_shows_pair_trades(tmp_path):
                                    "1800000000,1,2,UP,DOWN,1.5,1.5,1,2\n", encoding="utf-8")
     (tmp_path / "paper-rest").mkdir()
     html = page(tmp_path / "paper-rest", "paper-rest")
-    assert "Nested 5m/15m pairs (paper)" in html and "+21.35" in html and "BTC" in html
+    assert "Nested pairs (paper)" in html and "+21.35" in html and "BTC" in html

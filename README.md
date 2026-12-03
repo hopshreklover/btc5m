@@ -179,6 +179,14 @@ price matches Binance two seconds earlier to a median 0.3 bp, and with a 3 bp
 margin none of the 4,100 pairs would have got the wrong pairing (10-15% of
 markets are skipped as too close to call).
 
+The 1-hour markets nest the same way: in every hour checked, the 1-hour market,
+the last 15-minute market and the last 5-minute market of the hour settled on
+the identical final price (same Chainlink 60-second rule). So the pair bot also
+trades 15m-in-1h (buyable for the whole last 15 minutes of the hour, not just 5)
+and 5m-in-1h, in `data/pairs/<coin>-15m1h/` and `<coin>-5m1h/`. Nests that share
+a market share one record of what the paper buys took, so the same quotes are
+never counted twice.
+
 Small, and not yet proven: which of the two columns is closer to the truth
 depends on queue position, which trade data cannot show. Paper results land in
 `data/paper-rest/`; the `live` command refuses this strategy until the live
@@ -282,5 +290,5 @@ btc5m/
   coinbase.py       price download
   calibrate.py      model scoring
   sim.py            synthetic market for offline runs
-tests/              70 tests, no network needed
+tests/              72 tests, no network needed
 ```
