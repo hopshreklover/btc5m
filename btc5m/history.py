@@ -53,7 +53,7 @@ from .strategy import DOWN, UP
 GAMMA = "https://gamma-api.polymarket.com/events?slug={slug}"
 SLUG = "btc-updown-5m-{start}"          # other series: eth-updown-5m-, btc-updown-15m-, ...
 KLINES = ("https://data-api.binance.vision/api/v3/klines"
-          "?symbol=BTCUSDT&interval=1s&limit=1000&startTime={ms}")
+          "?symbol={symbol}&interval=1s&limit={limit}&startTime={ms}")
 INDEX_COLS = ["start", "winner", "strike", "final", "prints", "volume"]
 MAX_WAIT_S = 0.9      # decision-to-fill wait the one-second trade data can represent
 Log = Callable[[str], None]
@@ -120,7 +120,8 @@ def kline_rows(klines: list) -> list[tuple[int, float]]:
     return [(int(k[0]) // 1000 + 1, float(k[4])) for k in klines]
 
 
-def fetch_prices(start: int, end: int, path: str | Path, log: Log = print) -> None:
+def fetch_prices(start: int, end: int, path: str | Path, log: Log = print,
+                 symbol: str = "BTCUSDT") -> None:
     """Append one-second BTC prices for [start, end] to `path`; resumes."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -136,7 +137,7 @@ def fetch_prices(start: int, end: int, path: str | Path, log: Log = print) -> No
         if new:
             wr.writerow(["ts", "price"])
         while t <= end:
-            rows = kline_rows(_get_json(KLINES.format(ms=(t - 1) * 1000)))
+            rows = kline_rows(_get_json(KLINES.format(symbol=symbol, limit=1000, ms=(t - 1) * 1000)))
             rows = [r for r in rows if t <= r[0] <= end]
             if not rows:
                 break
